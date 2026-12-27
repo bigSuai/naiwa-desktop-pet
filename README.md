@@ -14,6 +14,17 @@
 - 当前发行包没有代码签名，Windows 可能显示未知发布者提示。仅从本仓库下载，并可使用 `SHA256SUMS.txt` 核对文件。
 - 聊天功能首次使用需自行配置 API，不附带维护者的密钥或额度。完整源代码及许可证与发行版本对应保留在仓库中。
 
+## 逗逗奶蛙
+
+| 捧爱心 | 仔细看看 | 喝杯茶 | 浇浇花 |
+|:---:|:---:|:---:|:---:|
+| ![捧爱心](themes/naiwa/assets/naiwa-moment-heart.png) | ![仔细看看](themes/naiwa/assets/naiwa-moment-inspect.png) | ![喝杯茶](themes/naiwa/assets/naiwa-moment-tea.png) | ![浇浇花](themes/naiwa/assets/naiwa-moment-garden.png) |
+| 双击右半边 | 连点三下 | 空闲时随机出现 | 空闲时随机出现 |
+
+普通模式待机时，用鼠标左键双击奶蛙的左半边可以戳一戳它。连点四下，它会随机大笑或跳起来。贴边时把鼠标移到它身上，也有机会看到上面的四个新姿势。
+
+下载并解压源码后，打开 `themes/naiwa/preview.html` 即可离线浏览 26 个动作。详见[奶蛙主题说明](themes/naiwa/README.md)。
+
 ## 本地运行
 
 需要 Node.js 24 或更高版本和 npm。
