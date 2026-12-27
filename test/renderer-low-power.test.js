@@ -178,6 +178,171 @@ globalThis.__rendererTest = {
   };
 }
 
+describe("renderer state changes during image loading", () => {
+  function withIdle(theme = {}) {
+    const h = createRendererHarness({ eyeTrackingStates: [], idleFollowSvg: "idle.png", ...theme });
+    h.electronHandlers.onStateChange("idle", "idle.png");
+    h.api.pendingNext.listeners.get("load")();
+    return h;
+  }
+
+  it("keeps the same idle animation when a superseded work image loads late", () => {
+    const h = withIdle();
+    const original = h.api.clawdEl;
+    h.electronHandlers.onStateChange("working", "work.png");
+    const obsolete = h.api.pendingNext;
+    h.electronHandlers.onStateChange("idle", "idle.png");
+    obsolete.listeners.get("load")();
+    assert.strictEqual(h.api.clawdEl, original);
+    assert.strictEqual(original.isConnected, true);
+    assert.strictEqual(h.api.pendingNext, null);
+    assert.strictEqual(h.container.children.length, 1);
+  });
+
+  it("never promotes a timed out or undecodable image and accepts a later retry", () => {
+    for (const failure of ["timeout", "error"]) {
+      const h = withIdle();
+      const original = h.api.clawdEl;
+      h.electronHandlers.onStateChange("working", "work.png");
+      const broken = h.api.pendingNext;
+      broken.complete = failure === "error";
+      broken.naturalWidth = 0;
+      if (failure === "error") broken.listeners.get("error")?.();
+      else h.activeTimers().filter(t => t.ms === 3000).forEach(t => t.callback());
+      assert.strictEqual(h.api.clawdEl, original, failure);
+      assert.strictEqual(h.api.pendingNext, null);
+      assert.strictEqual(broken.isConnected, false);
+      h.electronHandlers.onStateChange("working", "work.png");
+      const retry = h.api.pendingNext;
+      assert.notStrictEqual(retry, broken);
+      retry.listeners.get("load")();
+      assert.strictEqual(h.api.clawdEl, retry);
+    }
+  });
+
+  it("starts with the idle fallback if the first state fails and stops on a broken fallback", () => {
+    const h = createRendererHarness({ eyeTrackingStates: [], idleFollowSvg: "idle.png" });
+    h.electronHandlers.onStateChange("working", "missing.png");
+    h.api.pendingNext.listeners.get("error")?.();
+    assert.strictEqual(h.api.pendingSvgFile, "idle.png");
+    h.api.pendingNext.listeners.get("error")?.();
+    assert.strictEqual(h.api.pendingNext, null);
+    assert.strictEqual(h.activeTimers().length, 0);
+  });
+
+  it("discards a pending image on theme switch before the new state arrives", () => {
+    const h = withIdle();
+    const original = h.api.clawdEl;
+    h.electronHandlers.onStateChange("working", "work.png");
+    const old = h.api.pendingNext;
+    h.electronHandlers.onThemeConfig({ assetsPath: "../themes/new/assets" });
+    old.listeners.get("load")();
+    assert.strictEqual(h.api.clawdEl, original);
+    h.electronHandlers.onStateChange("working", "work.png");
+    assert.ok(h.api.pendingNext.src.startsWith("../themes/new/assets/work.png"));
+  });
+
+  it("uses the last incoming state and pointer even while the same image is loading", () => {
+    const h = createRendererHarness({
+      eyeTrackingStates: [], rasterMotion: { enabled: true, states: ["idle"] },
+    });
+    h.electronHandlers.onStateChange("working", "same.png");
+    const pending = h.api.pendingNext;
+    h.electronHandlers.onStateChange("idle", "same.png");
+    h.electronHandlers.onEyeMove(-2, 0);
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.api.clawdEl, pending);
+    const frame = h.activeTimers().find(t => t.ms === 16);
+    assert.ok(frame, "the pending eye move must not be lost");
+    frame.callback();
+    assert.ok(parseFloat(pending.style.translate) < 0);
+  });
+
+  it("cancels the previous preview timer and all completed load timeouts", () => {
+    const h = withIdle();
+    h.electronHandlers.onPlayClickReaction("tea.png", 1200);
+    h.api.pendingNext.listeners.get("load")();
+    h.electronHandlers.onPlayClickReaction("heart.png", 1600);
+    h.api.pendingNext.listeners.get("load")();
+    assert.deepStrictEqual(h.activeTimers().map(t => t.ms), [1600]);
+  });
+
+  it("limits fast crossfades to two images and shows urgent states immediately", () => {
+    const h = withIdle({
+      rasterMotion: { enabled: true, states: ["idle"] },
+      transitions: {
+        "idle.png": { in: 90, out: 80 },
+        "work.png": { in: 80, out: 80 },
+        "think.png": { in: 80, out: 80 },
+        "alert.png": { in: 0, out: 80 },
+      },
+    });
+    for (const state of ["work", "think", "idle", "work"]) {
+      h.electronHandlers.onStateChange(state, state + ".png");
+      h.api.pendingNext.listeners.get("load")();
+      assert.strictEqual(h.container.children.length, 2);
+      assert.strictEqual(h.container.children[0].style.transition, h.api.clawdEl.style.transition);
+    }
+    h.electronHandlers.onStateChange("error", "alert.png");
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.container.children.length, 1);
+    assert.strictEqual(h.api.clawdEl.style.opacity, "1");
+    assert.strictEqual(h.activeTimers().length, 0);
+  });
+
+  it("ignores unrelated transitions and settles active fades on theme changes", () => {
+    const h = withIdle({
+      rasterMotion: { enabled: true, states: ["idle"] },
+      transitions: { "idle.png": { out: 80 }, "work.png": { in: 90 } },
+    });
+    const previous = h.api.clawdEl;
+    h.electronHandlers.onStateChange("working", "work.png");
+    h.api.pendingNext.listeners.get("load")();
+    const current = h.api.clawdEl;
+    current.listeners.get("transitionend")({ propertyName: "transform" });
+    assert.ok(previous.isConnected);
+    h.electronHandlers.onThemeConfig({ assetsPath: "../another" });
+    assert.equal(h.container.children.length, 1);
+    assert.equal(current.style.opacity, "1");
+    assert.equal(current.style.mixBlendMode, "");
+    assert.strictEqual(h.activeTimers().length, 0);
+  });
+
+  it("pauses a low-power bitmap after idle, wakes on pointer entry and never covers work", () => {
+    const h = withIdle({ rasterMotion: { enabled: true, states: ["idle"] } });
+    const create = h.context.document.createElement;
+    h.context.document.createElement = tag => {
+      const node = create(tag);
+      if (tag === "canvas") node.getContext = () => ({ drawImage() {} });
+      return node;
+    };
+    const idle = h.api.clawdEl;
+    idle.naturalWidth = 240;
+    idle.naturalHeight = 240;
+    h.electronHandlers.onLowPowerIdleModeChange(true);
+    const pause = () => {
+      const timer = h.activeTimers().find(t => t.ms === 5000);
+      assert.ok(timer);
+      timer.cleared = true;
+      timer.callback();
+      assert.equal(idle.style.display, "none");
+      assert.equal(h.container.children.at(-1).tagName, "CANVAS");
+      h.electronHandlers.onEyeMove(2, 2);
+      assert.ok(!h.activeTimers().some(t => t.ms === 16));
+    };
+    pause();
+    h.electronHandlers.onPetPointerEnter();
+    assert.notEqual(idle.style.display, "none");
+    assert.equal(h.container.children.length, 1);
+    pause();
+    h.electronHandlers.onStateChange("working", "work.png");
+    h.api.pendingNext.listeners.get("load")();
+    assert.equal(h.container.children.length, 1);
+    assert.equal(h.api.clawdEl.tagName, "IMG");
+    assert.ok(!h.activeTimers().some(t => t.ms === 5000));
+  });
+});
+
 describe("renderer low-power idle mode", () => {
   it("applies opt-in raster following only to idle images and preserves same-state playback", () => {
     const harness = createRendererHarness({ rasterMotion: { enabled: true, states: ["idle"] } });

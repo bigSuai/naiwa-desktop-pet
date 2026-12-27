@@ -71,6 +71,15 @@ function registerPetInteractionIpc(options = {}) {
     setLowPowerIdlePaused(!!paused);
   });
 
+  // A paused mini pet polls only every two seconds. Recheck the real cursor
+  // through tick as soon as the pointer crosses the input window.
+  on("pet-interaction:pointer-boundary", (_event, inside) => {
+    const state = getCurrentState();
+    if (isMiniTransitioning() || (state !== "mini-idle" && state !== "idle")) return;
+    options.requestFastTick?.(0);
+    if (inside === true) sendToRenderer("pet-pointer-enter");
+  });
+
   on("drag-lock", (_event, locked) => {
     setDragLocked(!!locked);
     if (locked) {

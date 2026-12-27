@@ -55,6 +55,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
       } },
       hitAPI: {
         onThemeConfig: (cb) => { apiHandlers.themeConfig = cb; },
+        pointerBoundary: inside => apiCalls.push(["pointerBoundary", inside]),
         dragLock: (v) => apiCalls.push(["dragLock", v]),
         dragMove: () => apiCalls.push(["dragMove"]),
         dragEnd: () => apiCalls.push(["dragEnd"]),
@@ -118,6 +119,113 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
 }
 
 describe("hit-renderer input layer", () => {
+  it("notifies main when the mouse enters and leaves a mini pet, without generating taps", () => {
+    const h = createHarness({ sendState: { miniMode: true, currentState: "mini-idle" } });
+    h.area.listeners.get("pointerenter")();
+    h.area.listeners.get("pointerleave")?.();
+    assert.deepStrictEqual(h.apiCalls, [["pointerBoundary", true], ["pointerBoundary", false]]);
+    h.apiHandlers.stateSync({ dndEnabled: true });
+    h.area.listeners.get("pointerenter")();
+    assert.equal(h.apiCalls.length, 2);
+  });
+
+  it("Naiwa separates two, three and four taps and never shows an error for affection", () => {
+    const theme = require("../themes/naiwa/theme.json");
+    for (const [x, count, files] of [
+      [40, 2, ["naiwa-motion-click-left.png"]],
+      [160, 2, ["naiwa-moment-heart.png"]],
+      [160, 3, ["naiwa-moment-inspect.png"]],
+      [40, 4, ["naiwa-classic-belly-laugh.png", "naiwa-motion-jump.png"]],
+    ]) {
+      for (const sample of [0.05, 0.95]) {
+        const h = createHarness();
+        h.context.Math = Object.create(Math, { random: { value: () => sample } });
+        h.apiHandlers.themeConfig({ reactions: theme.reactions });
+        for (let i = 0; i < count; i++) h.pointerup({ clientX: x });
+        h.fireTimer(t => t.ms > 100 && t.ms < 350);
+        const reactions = h.apiCalls.filter(call => call[0] === "playClickReaction");
+        assert.strictEqual(reactions.length, 1, `${count} taps`);
+        assert.ok(files.includes(reactions[0][1]), reactions[0][1]);
+        assert.strictEqual(h.apiCalls.filter(call => call[0] === "revealSessionHud").length, 1);
+      }
+    }
+  });
+
+  it("accepts deliberate ~320 ms Naiwa taps without splitting them into separate clicks", () => {
+    const h = createHarness();
+    h.apiHandlers.themeConfig({ reactions: require("../themes/naiwa/theme.json").reactions });
+    for (let i = 0; i < 3; i++) {
+      h.pointerup({ clientX: 150 });
+      h.fireTimer(t => t.ms <= 320);
+    }
+    h.fireTimer(t => t.ms < 400);
+    const reactions = h.apiCalls.filter(c => c[0] === "playClickReaction");
+    assert.strictEqual(reactions.length, 1);
+    assert.strictEqual(reactions[0][1], "naiwa-moment-inspect.png");
+  });
+
+  it("does not play a pending tap reaction in mini mode or during work", () => {
+    for (const state of [{ miniMode: true }, { currentState: "working" }]) {
+      const h = createHarness();
+      h.pointerup();
+      h.pointerup();
+      h.apiHandlers.stateSync(state);
+      h.fireTimer(t => t.ms === 400);
+      assert.ok(!h.apiCalls.some(c => c[0] === "playClickReaction"));
+    }
+  });
+
+  it("ignores hand jitter within the click threshold without moving the window", () => {
+    const h = createHarness();
+    h.pointerdown();
+    h.pointermove({ clientX: 102, clientY: 98 });
+    h.fireTimer(t => t.ms === 16);
+    h.pointerup();
+    assert.deepStrictEqual(h.apiCalls.map(c => c[0]), ["dragLock", "dragLock", "revealSessionHud"]);
+  });
+
+  it("applies a quick drag's pending frame before unlocking the position", () => {
+    const h = createHarness();
+    h.pointerdown();
+    h.pointermove({ clientX: 120 });
+    h.pointermove({ clientX: 140 });
+    h.pointerup();
+    h.fireTimer(t => t.ms === 16);
+    assert.deepStrictEqual(h.apiCalls.filter(c => c[0].startsWith("drag")), [
+      ["dragLock", true], ["dragMove"], ["dragLock", false], ["dragEnd"],
+    ]);
+    assert.ok(!h.apiCalls.some(c => c[0] === "revealSessionHud"));
+  });
+
+  it("a drag interrupts a pending double tap without a late click over the drag", () => {
+    const h = createHarness();
+    h.pointerup();
+    h.pointerup();
+    h.pointerdown();
+    h.pointermove({ clientX: 120 });
+    h.fireTimer(t => t.ms === 400);
+    h.pointerup();
+    assert.ok(!h.apiCalls.some(c => c[0] === "playClickReaction"));
+  });
+
+  it("a cancelled reaction cannot release a subsequent reaction early", () => {
+    const h = createHarness();
+    for (let i = 0; i < 4; i++) h.pointerup();
+    h.apiHandlers.cancelReaction();
+    h.pointerup();
+    h.pointerup();
+    h.fireTimer(t => t.ms === 400);
+    assert.strictEqual(h.timers.filter(t => !t.cleared).length, 1);
+  });
+
+  it("clears an old theme's pending taps on a theme change", () => {
+    const h = createHarness();
+    h.pointerup();
+    h.pointerup();
+    h.apiHandlers.themeConfig({ reactions: {} });
+    h.fireTimer(t => t.ms === 400);
+    assert.ok(!h.apiCalls.some(c => c[0] === "playClickReaction"));
+  });
   it("plain single click reveals HUD, does NOT call focusTerminal", () => {
     const h = createHarness();
     h.pointerup({});

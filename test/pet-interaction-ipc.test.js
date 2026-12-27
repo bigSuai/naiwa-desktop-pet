@@ -77,6 +77,7 @@ function createHarness(overrides = {}) {
     showDashboard: () => calls.push(["showDashboard"]),
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
+    requestFastTick: (ms) => calls.push(["requestFastTick", ms]),
     revealSessionHud: () => calls.push(["revealSessionHud"]),
   });
   return { ipcMain, runtime, calls, state };
@@ -94,6 +95,7 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "focus-terminal",
     "low-power-idle-paused",
     "pause-cursor-polling",
+    "pet-interaction:pointer-boundary",
     "pet-interaction:reveal-session-hud",
     "play-click-reaction",
     "resume-from-reaction",
@@ -104,6 +106,19 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
   runtime.dispose();
 
   assert.strictEqual(ipcMain.listeners.size, 0);
+});
+
+test("hover wakes paused mini idle without waiting for a polling interval or cancelling work", () => {
+  const { ipcMain, calls, state } = createHarness({ state: { currentState: "mini-idle", miniMode: true } });
+  ipcMain.send("pet-interaction:pointer-boundary", true);
+  assert.deepStrictEqual(calls, [["requestFastTick", 0], ["sendToRenderer", "pet-pointer-enter"]]);
+  calls.length = 0;
+  ipcMain.send("pet-interaction:pointer-boundary", false);
+  assert.deepStrictEqual(calls, [["requestFastTick", 0]]);
+  calls.length = 0;
+  state.currentState = "mini-working";
+  ipcMain.send("pet-interaction:pointer-boundary", true);
+  assert.deepStrictEqual(calls, []);
 });
 
 test("pet interaction IPC delegates pet-interaction:reveal-session-hud to revealSessionHud", () => {

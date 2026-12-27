@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "name": "奶蛙 Naiwa",
   "author": "bigSuai; upstream Codex Voice Input contributors",
-  "version": "1.3.0",
-  "description": "奶蛙完整动作：敲代码、拖动挣扎、思考、打盹、睡醒、扫地、抛球、搭积木。透明动画与连续过渡。",
+  "version": "1.4.0",
+  "description": "奶蛙会喝茶、浇花、捧爱心和拿放大镜。待机时双击左右两侧、连点三下或四下，也可以贴边悬停看它探头。",
   "repo": "https://github.com/bigSuai/naiwa-desktop-pet",
   "viewBox": {
     "x": 0,
@@ -53,6 +53,21 @@
     "naiwa-motion-patrol.png": { "in": 90, "out": 80 },
     "naiwa-motion-reading.png": { "in": 90, "out": 80 },
     "naiwa-motion-bubble.png": { "in": 90, "out": 80 },
+    "naiwa-motion-attention.png": { "in": 75, "out": 75 },
+    "naiwa-motion-building.png": { "in": 80, "out": 80 },
+    "naiwa-motion-headphones.png": { "in": 80, "out": 80 },
+    "naiwa-motion-juggling.png": { "in": 80, "out": 80 },
+    "naiwa-motion-click-left.png": { "in": 55, "out": 75 },
+    "naiwa-motion-carrying.png": { "in": 0, "out": 65 },
+    "naiwa-motion-jump.png": { "in": 45, "out": 75 },
+    "naiwa-motion-sweeping.png": { "in": 85, "out": 80 },
+    "naiwa-motion-yawning.png": { "in": 100, "out": 80 },
+    "naiwa-motion-collapsing.png": { "in": 65, "out": 80 },
+    "naiwa-motion-waking.png": { "in": 70, "out": 80 },
+    "naiwa-moment-tea.png": { "in": 100, "out": 85 },
+    "naiwa-moment-garden.png": { "in": 100, "out": 85 },
+    "naiwa-moment-inspect.png": { "in": 80, "out": 80 },
+    "naiwa-moment-heart.png": { "in": 75, "out": 80 },
     "naiwa-motion-error.png": { "in": 0, "out": 80 },
     "naiwa-motion-notification.png": { "in": 0, "out": 80 },
     "naiwa-classic-belly-laugh.png": { "in": 0, "out": 80 }
@@ -141,6 +156,14 @@
     {
       "file": "naiwa-classic-belly-laugh.png",
       "duration": 4500
+    },
+    {
+      "file": "naiwa-moment-tea.png",
+      "duration": 3600
+    },
+    {
+      "file": "naiwa-moment-garden.png",
+      "duration": 4000
     }
   ],
   "displayHintMap": {
@@ -148,14 +171,14 @@
     "clawd-working-typing.svg": "naiwa-motion-working.png",
     "clawd-working-juggling.svg": "naiwa-motion-juggling.png",
     "clawd-working-conducting.svg": "naiwa-motion-juggling.png",
-    "clawd-working-debugger.svg": "naiwa-motion-thinking.png",
+    "clawd-working-debugger.svg": "naiwa-moment-inspect.png",
     "clawd-working-thinking.svg": "naiwa-motion-thinking.png",
     "clawd-headphones-groove.svg": "naiwa-motion-headphones.png",
     "clawd-idle-reading.svg": "naiwa-motion-reading.png",
     "clawd-idle-bubble.svg": "naiwa-motion-bubble.png"
   },
   "updateVisuals": {
-    "checking": "naiwa-motion-thinking.png"
+    "checking": "naiwa-moment-inspect.png"
   },
   "timings": {
     "minDisplay": {
@@ -201,6 +224,10 @@
     }
   },
   "fileHitBoxes": {
+    "naiwa-moment-tea.png": { "x": 69, "y": 33, "w": 108, "h": 192 },
+    "naiwa-moment-garden.png": { "x": 26, "y": 33, "w": 155, "h": 192 },
+    "naiwa-moment-inspect.png": { "x": 37, "y": 33, "w": 141, "h": 192 },
+    "naiwa-moment-heart.png": { "x": 69, "y": 33, "w": 108, "h": 192 },
     "naiwa-working.png": {
       "x": 45,
       "y": 38,
@@ -367,17 +394,19 @@
     },
     "clickLeft": {
       "file": "naiwa-motion-click-left.png",
-      "duration": 1200
+      "duration": 1220
     },
     "clickRight": {
-      "file": "naiwa-motion-error.png",
-      "duration": 1200
+      "file": "naiwa-moment-heart.png",
+      "duration": 1650
     },
     "annoyed": {
-      "file": "naiwa-motion-error.png",
-      "duration": 1800
+      "file": "naiwa-moment-inspect.png",
+      "tapCount": 3,
+      "duration": 1750
     },
     "double": {
+      "tapWindowMs": 340,
       "files": [
         "naiwa-classic-belly-laugh.png",
         "naiwa-motion-jump.png"
@@ -388,6 +417,7 @@
   "miniMode": {
     "supported": true,
     "offsetRatio": 0.486,
+    "peekOffsetRatio": 0.2,
     "states": {
       "mini-idle": [
         "naiwa-motion-idle.png"
@@ -402,7 +432,11 @@
         "naiwa-motion-patrol.png"
       ],
       "mini-peek": [
-        "naiwa-motion-attention.png"
+        "naiwa-motion-attention.png",
+        "naiwa-moment-heart.png",
+        "naiwa-moment-tea.png",
+        "naiwa-moment-inspect.png",
+        "naiwa-moment-garden.png"
       ],
       "mini-working": [
         "naiwa-motion-working.png"
@@ -423,6 +457,7 @@
         "mini-happy": 4000
       },
       "autoReturn": {
+        "mini-peek": 2600,
         "mini-alert": 4000,
         "mini-happy": 4000
       }

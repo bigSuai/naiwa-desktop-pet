@@ -16,6 +16,7 @@ const CLOUDLING_POINTER_BRIDGE_STATES = new Set(["idle", "mini-idle", "mini-peek
 let lowPowerIdleMode = false;
 let lowPowerIdlePauseTimer = null;
 let lowPowerSvgPaused = false;
+let rasterStill = null;
 
 // ── Theme config (injected via preload.js additionalArguments) ──
 let tc = window.themeConfig || {};
@@ -80,7 +81,7 @@ function applyObjectScaleStyle(el, file, state) {
   const oy = fo ? fo.y : 0;
 
   // Unified bottom-anchored positioning: both <object> and <img> use bottom + oy
-  if (el.tagName === "IMG") {
+  if (el.tagName === "IMG" || el.tagName === "CANVAS") {
     const scale = (file && _fileScales[file]) || 1.0;
     el.style.width = `${_objectScaleCSS.imgWidthBase * scale}%`;
     el.style.height = "auto";
@@ -187,10 +188,38 @@ function getLowPowerAnimationBoundaryDelayMs(root) {
   return delayMs > LOW_POWER_BOUNDARY_EPSILON_MS ? Math.ceil(delayMs) : 0;
 }
 
+// CSS animation-play-state cannot pause an APNG. A canvas draws the still
+// frame once; display:none keeps the animated image out of the paint loop.
+function pauseIdleRaster() {
+  const el = clawdEl;
+  if (!tc.rasterMotion?.enabled || !el || el.tagName !== "IMG" || isSvgFile(currentDisplayedSvg)
+      || pendingNext || rasterStill || !el.naturalWidth || !el.naturalHeight
+      || el.naturalWidth * el.naturalHeight > 4096 * 4096) return;
+  if (currentState === "idle" && currentDisplayedSvg !== _idleFollowSvg) return;
+  finishRasterFade();
+  const still = document.createElement("canvas");
+  still.width = el.naturalWidth;
+  still.height = el.naturalHeight;
+  try {
+    const ctx = still.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(el, 0, 0);
+  } catch { return; }
+  still.style.position = "absolute";
+  still.style.pointerEvents = "none";
+  still.style.transform = el.style.transform || "";
+  still.style.transformOrigin = el.style.transformOrigin || "";
+  applyObjectScaleStyle(still, currentDisplayedSvg, currentState);
+  container.appendChild(still);
+  rasterStill = { still, el, display: el.style.display || "" };
+  el.style.display = "none";
+  setLowPowerSvgPaused(true);
+}
+
 function pauseCurrentSvgForLowPower({ waitForBoundary = false } = {}) {
   if (!shouldPauseForLowPower()) return;
   const root = getCurrentSvgRoot();
-  if (!root) return;
+  if (!root) return pauseIdleRaster();
   if (waitForBoundary) {
     const delayMs = getLowPowerAnimationBoundaryDelayMs(root);
     if (delayMs > 0) {
@@ -221,6 +250,11 @@ function pauseCurrentSvgForLowPower({ waitForBoundary = false } = {}) {
 }
 
 function resumeCurrentSvgForLowPower() {
+  if (rasterStill) {
+    rasterStill.el.style.display = rasterStill.display;
+    rasterStill.still.remove();
+    rasterStill = null;
+  }
   if (lowPowerIdlePauseTimer) {
     clearTimeout(lowPowerIdlePauseTimer);
     lowPowerIdlePauseTimer = null;
@@ -318,7 +352,7 @@ function applyNormalizedLayoutStyle(el, file, state) {
   const bottomRatio = (_layout.baselineBottomRatio != null ? _layout.baselineBottomRatio : 0.05)
     - ((viewBox.y + viewBox.height - baselineY) * unitRatio);
 
-  if (el.tagName === "IMG") {
+  if (el.tagName === "IMG" || el.tagName === "CANVAS") {
     el.style.width = `${widthRatio * 100}%`;
     el.style.height = "auto";
     el.style.left = `calc(${leftRatio * 100}% + ${ox}px)`;
@@ -366,6 +400,7 @@ function setViewportOffset(offsetY) {
   if (next === _viewportOffsetY) return;
   _viewportOffsetY = next;
   applyObjectScaleStyle(clawdEl, currentDisplayedSvg, currentState);
+  if (rasterStill) applyObjectScaleStyle(rasterStill.still, currentDisplayedSvg, currentState);
   if (pendingNext) {
     applyObjectScaleStyle(pendingNext, getObjectSvgName(pendingNext), currentState);
   }
@@ -413,6 +448,9 @@ initWithConfig(tc);
 // Theme switch: reload + IPC push overrides additionalArguments
 window.electronAPI.onThemeConfig((newConfig) => {
   // Clean up layered tracking before reinitializing
+  resumeCurrentSvgForLowPower();
+  discardPendingSwap();
+  finishRasterFade();
   _cleanupLayeredTracking();
   initWithConfig(newConfig);
 });
@@ -449,6 +487,9 @@ let miniLeftFlip = false;
 if (window.electronAPI && typeof window.electronAPI.onLowPowerIdleModeChange === "function") {
   window.electronAPI.onLowPowerIdleModeChange(setLowPowerIdleMode);
 }
+window.electronAPI.onPetPointerEnter?.(() => {
+  if (!dndEnabled && (currentState === "idle" || currentState === "mini-idle")) noteLowPowerActivity();
+});
 
 window.electronAPI.onDndChange((enabled) => { dndEnabled = enabled; });
 
@@ -459,6 +500,7 @@ window.electronAPI.onMiniModeChange((enabled, edge, options) => {
   miniLeftFlip = !!enabled && edge === "left";
   container.classList.toggle("mini-left", miniLeftFlip);
   applyMiniFlip(clawdEl, currentState);
+  if (rasterStill) rasterStill.still.style.transform = clawdEl.style.transform || "";
   if (miniLeftFlip) {
     applyGlyphFlipCompensation(clawdEl);
   } else {
@@ -637,6 +679,7 @@ window.electronAPI.onEndDragReaction(() => endDragReaction());
 window.electronAPI.onPlayClickReaction((svg, duration) => playReaction(svg, duration));
 
 function playReaction(svgFile, durationMs) {
+  if (reactTimer !== null) clearTimeout(reactTimer);
   isReacting = true;
   detachEyeTracking();
   resumeCurrentSvgForLowPower();
@@ -698,6 +741,8 @@ let currentDisplayedSvg = getObjectSvgName(clawdEl);
 let currentDisplayedAssetUrl = null;
 let pendingSvgFile = null; // tracks the SVG currently being loaded (for dedup)
 let pendingAssetUrl = null;
+let pendingState = null;
+let swapLoadTimer = null;
 let activeSwapToken = 0;
 let swapVisibilityRescueTimer = null;
 currentIdleSvg = currentDisplayedSvg;
@@ -716,6 +761,62 @@ function fadeOutAndRemove(el, durationMs) {
     if (el.tagName === "OBJECT") releaseObject(el);
     else releaseImg(el);
   }, durationMs);
+}
+
+let fadingRaster = null;
+function finishRasterFade() {
+  if (!fadingRaster) return;
+  const { previous, next, timer, finish } = fadingRaster;
+  fadingRaster = null;
+  clearTimeout(timer);
+  next.removeEventListener?.("transitionend", finish);
+  next.style.transition = "none";
+  next.style.opacity = "1";
+  next.style.mixBlendMode = "";
+  releaseImg(previous);
+  // Flush the cancelled transition before this same element becomes the
+  // outgoing layer. Otherwise Chromium reverses it from partial opacity.
+  next.offsetHeight;
+}
+
+function revealMedia(next, file) {
+  finishRasterFade();
+  const previous = clawdEl;
+  const fadeIn = getFadeDuration(file, "in");
+  const fadeOut = getFadeDuration(currentDisplayedSvg, "out");
+  const raster = tc.rasterMotion?.enabled === true && next.tagName === "IMG" && !isSvgFile(file);
+  if (raster && previous?.tagName === "IMG" && previous.isConnected
+      && !isSvgFile(currentDisplayedSvg) && fadeIn > 0 && fadeOut > 0) {
+    // On a transparent desktop two independently eased source-over fades
+    // produce a flash of background. Sum complementary premultiplied images.
+    const transition = `opacity ${fadeIn}ms ease-in-out`;
+    next.style.mixBlendMode = "plus-lighter";
+    next.style.transition = transition;
+    previous.style.transition = transition;
+    next.offsetHeight;
+    previous.style.opacity = "0";
+    next.style.opacity = "1";
+    const finish = (event) => {
+      if (event && event.propertyName !== "opacity") return;
+      if (fadingRaster?.next === next) finishRasterFade();
+    };
+    fadingRaster = { previous, next, finish, timer: setTimeout(finish, fadeIn + 50) };
+    next.addEventListener("transitionend", finish);
+    return;
+  }
+
+  // Show first frames and urgent raster feedback fully opaque immediately.
+  if (!raster && fadeIn > 0) {
+    next.style.transition = `opacity ${fadeIn}ms ease-in`;
+    next.offsetHeight;
+  } else next.style.transition = "none";
+  next.style.opacity = "1";
+  for (const child of getPetMediaElements()) {
+    if (child === next) continue;
+    if (!raster && fadeOut > 0) fadeOutAndRemove(child, fadeOut);
+    else if (child.tagName === "OBJECT") releaseObject(child);
+    else releaseImg(child);
+  }
 }
 
 function getPetMediaElements() {
@@ -752,6 +853,33 @@ function clearSwapVisibilityRescueTimer() {
   }
 }
 
+// Invalidate callbacks before removing media: clearing an image URL can
+// itself dispatch error. Never let an old load commit over the latest state.
+function clearPendingSwap() {
+  clearSwapVisibilityRescueTimer();
+  if (swapLoadTimer !== null) clearTimeout(swapLoadTimer);
+  swapLoadTimer = null;
+  pendingNext = null;
+  pendingSvgFile = null;
+  pendingAssetUrl = null;
+  pendingState = null;
+}
+
+function discardPendingSwap() {
+  const old = pendingNext;
+  if (!old) return;
+  ++activeSwapToken;
+  clearPendingSwap();
+  if (old.tagName === "OBJECT") releaseObject(old);
+  else releaseImg(old);
+}
+
+function attachRasterMotion(el, state) {
+  rasterMotionController?.attach(el, state);
+  // The cursor may already have stopped moving while the image decoded.
+  rasterMotionController?.move(lastEyeDx, lastEyeDy, _themeMaxOffset);
+}
+
 function getSwapVisibilityRescueDelay(file) {
   const fadeInMs = (_transitions[file] && _transitions[file].in) || 0;
   return Math.max(SWAP_LOAD_FALLBACK_MS + SWAP_VISIBILITY_RESCUE_BUFFER_MS, fadeInMs + SWAP_VISIBILITY_RESCUE_BUFFER_MS);
@@ -765,7 +893,7 @@ function scheduleSwapVisibilityRescue(token, file, state) {
     if (hasVisiblePetElement()) return;
 
     if (pendingNext && pendingSvgFile === file) {
-      forceImageChannelReload(file, state);
+      forceImageChannelReload(file, pendingState);
       return;
     }
 
@@ -785,16 +913,13 @@ function forceImageChannelReload(file, state, allowImageFallback = true) {
 }
 
 function swapToFile(file, state, useObjectChannel, options = {}) {
+  if (rasterStill) resumeCurrentSvgForLowPower();
+  discardPendingSwap();
   rasterMotionController?.detach();
   const swapToken = ++activeSwapToken;
   const allowImageFallback = options.allowImageFallback !== false;
-  if (pendingNext) {
-    if (pendingNext.tagName === "OBJECT") releaseObject(pendingNext);
-    else releaseImg(pendingNext);
-    pendingNext = null;
-    pendingAssetUrl = null;
-  }
 
+  pendingState = state;
   pendingSvgFile = file; // track what's loading for dedup
   const useObj = useObjectChannel !== undefined ? useObjectChannel : needsObjectChannel(state, file);
   const url = getAssetUrl(file);
@@ -810,28 +935,9 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
 
     const swap = () => {
       if (pendingNext !== next) return;
-      if (swapToken === activeSwapToken) clearSwapVisibilityRescueTimer();
-      const fadeInMs = getFadeDuration(file, "in");
-      const fadeOutMs = getFadeDuration(currentDisplayedSvg, "out");
-
-      if (fadeInMs > 0) {
-        next.style.transition = `opacity ${fadeInMs}ms ease-in`;
-        next.offsetHeight; // force reflow to trigger transition
-      } else {
-        next.style.transition = "none";
-      }
-      next.style.opacity = "1";
-
-      for (const child of [...container.querySelectorAll("object, img.clawd-img")]) {
-        if (child !== next) {
-          if (fadeOutMs > 0) fadeOutAndRemove(child, fadeOutMs);
-          else if (child.tagName === "OBJECT") releaseObject(child);
-          else releaseImg(child);
-        }
-      }
-      pendingNext = null;
-      pendingSvgFile = null;
-      pendingAssetUrl = null;
+      state = pendingState;
+      clearPendingSwap();
+      revealMedia(next, file);
       clawdEl = next;
       currentDisplayedSvg = file;
       currentDisplayedAssetUrl = url;
@@ -851,14 +957,12 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
     container.appendChild(next);
     pendingNext = next;
     scheduleSwapVisibilityRescue(swapToken, file, state);
-    setTimeout(() => {
+    swapLoadTimer = setTimeout(() => {
       if (pendingNext !== next) return;
       try {
         if (!next.contentDocument) {
-          releaseObject(next);
-          pendingNext = null;
-          pendingSvgFile = null;
-          pendingAssetUrl = null;
+          state = pendingState;
+          discardPendingSwap();
           forceImageChannelReload(file, state, allowImageFallback);
           return;
         }
@@ -876,35 +980,29 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
 
     const swap = () => {
       if (pendingNext !== next) return;
-      if (swapToken === activeSwapToken) clearSwapVisibilityRescueTimer();
-      const fadeInMs = getFadeDuration(file, "in");
-      const fadeOutMs = getFadeDuration(currentDisplayedSvg, "out");
-
-      if (fadeInMs > 0) {
-        next.style.transition = `opacity ${fadeInMs}ms ease-in`;
-        next.offsetHeight; // force reflow to trigger transition
-      } else {
-        next.style.transition = "none";
-      }
-      next.style.opacity = "1";
-
-      for (const child of [...container.querySelectorAll("object, img.clawd-img")]) {
-        if (child !== next) {
-          if (fadeOutMs > 0) fadeOutAndRemove(child, fadeOutMs);
-          else if (child.tagName === "OBJECT") releaseObject(child);
-          else releaseImg(child);
-        }
-      }
-      pendingNext = null;
-      pendingSvgFile = null;
-      pendingAssetUrl = null;
+      state = pendingState;
+      clearPendingSwap();
+      applyMiniFlip(next, state);
+      revealMedia(next, file);
       clawdEl = next;
       currentDisplayedSvg = file;
       currentDisplayedAssetUrl = url;
-      rasterMotionController?.attach(next, state);
+      attachRasterMotion(next, state);
       scheduleLowPowerIdlePause();
     };
 
+    const failed = () => {
+      if (pendingNext !== next) return;
+      discardPendingSwap();
+      console.warn("Clawd: animation failed to load:", file);
+      if (currentDisplayedAssetUrl && clawdEl?.isConnected) {
+        if (!isReacting && !isDragReacting) attachRasterMotion(clawdEl, currentState);
+        scheduleLowPowerIdlePause();
+      } else if (allowImageFallback && _idleFollowSvg && file !== _idleFollowSvg) {
+        swapToFile(_idleFollowSvg, "idle", false, { allowImageFallback: false });
+      }
+    };
+    next.addEventListener("error", failed, { once: true });
     next.addEventListener("load", swap, { once: true });
     // Cache-bust query param: Chromium reuses the SVG document (and its CSS
     // animation timeline) across <img> elements pointing at the same URL, so
@@ -921,10 +1019,11 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
     container.appendChild(next);
     pendingNext = next;
     scheduleSwapVisibilityRescue(swapToken, file, state);
-    // Timeout fallback for images that fail to load
-    setTimeout(() => {
+    // A timeout alone does not mean the image can be painted.
+    swapLoadTimer = setTimeout(() => {
       if (pendingNext !== next) return;
-      swap();
+      if (next.complete && next.naturalWidth > 0) swap();
+      else failed();
     }, SWAP_LOAD_FALLBACK_MS);
   }
 }
@@ -956,8 +1055,9 @@ window.electronAPI.onStateChange((state, svg) => {
   const pendingChannelMatches = !alreadyPending || ((pendingNext.tagName === "OBJECT") === desiredObjectChannel);
 
   if ((alreadyDisplayed && displayedChannelMatches) || (alreadyPending && pendingChannelMatches)) {
-    if (alreadyDisplayed) {
-      rasterMotionController?.attach(clawdEl, state);
+    if (alreadyDisplayed && displayedChannelMatches) {
+      discardPendingSwap();
+      attachRasterMotion(clawdEl, state);
       if (needsEyeTracking(state) && !eyeTarget && !_trackingLayers) {
         if (clawdEl.tagName === "OBJECT") attachEyeTracking(clawdEl);
       } else if (!needsEyeTracking(state)) {
@@ -967,19 +1067,16 @@ window.electronAPI.onStateChange((state, svg) => {
         applyCloudlingPointerBridge(lastCloudlingPointerPayload);
       }
       scheduleLowPowerIdlePause();
+    } else {
+      pendingState = state;
+      applyObjectScaleStyle(pendingNext, svg, state);
+      applyMiniFlip(pendingNext, state);
     }
     currentIdleSvg = svg;
     return;
   }
 
   // Different file — cancel pending, detach, and swap
-  if (pendingNext) {
-    if (pendingNext.tagName === "OBJECT") releaseObject(pendingNext);
-    else releaseImg(pendingNext);
-    pendingNext = null;
-    pendingSvgFile = null;
-    pendingAssetUrl = null;
-  }
   detachEyeTracking();
 
   swapToFile(svg, state);

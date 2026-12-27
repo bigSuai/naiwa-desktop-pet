@@ -1715,6 +1715,15 @@ function startStartupRecovery() {
 function getCurrentState() { return currentState; }
 function getCurrentSvg() { return currentSvg; }
 function getCurrentHitBox() { return currentHitBox; }
+// Temporary idle poses do not replace the session's logical state or
+// currentSvg. Their props can extend well outside the resting silhouette.
+function setIdleHitBox(file) {
+  if (currentState !== "idle" || currentSvg !== SVG_IDLE_FOLLOW) return;
+  const next = resolveHitBoxForSvg(file);
+  if (next === currentHitBox) return;
+  currentHitBox = next;
+  ctx.syncHitWin();
+}
 function getStartupRecoveryActive() { return startupRecoveryActive; }
 
 function cleanup() {
@@ -1750,7 +1759,7 @@ return {
   clearSessionsByAgent,
   disposeAllKimiPermissionState,
   deriveSessionBadge,
-  getCurrentState, getCurrentSvg, getCurrentHitBox, getStartupRecoveryActive,
+  getCurrentState, getCurrentSvg, getCurrentHitBox, setIdleHitBox, getStartupRecoveryActive,
   sessions, STATE_PRIORITY, ONESHOT_STATES, SLEEP_SEQUENCE,
   get STATE_SVGS() { return STATE_SVGS; },
   get HIT_BOXES() { return HIT_BOXES; },

@@ -60,6 +60,40 @@ describe("state transition regressions", () => {
     api.updateSession(id, state, event, { agentId: "claude-code" });
   }
 
+  it("temporarily covers the flowerpot without changing the logical idle state or work hitbox", () => {
+    api.cleanup();
+    ctx.theme = themeLoader.loadTheme("naiwa", { strict: true });
+    api = initState(ctx);
+    api.applyState("idle");
+    const base = api.getCurrentHitBox();
+    api.setIdleHitBox?.("naiwa-moment-garden.png");
+    assert.ok(api.getCurrentHitBox().x < base.x);
+    assert.equal(api.getCurrentSvg(), "naiwa-motion-idle.png");
+    api.setIdleHitBox("naiwa-motion-idle.png");
+    assert.deepStrictEqual(api.getCurrentHitBox(), base);
+    api.applyState("working");
+    const work = api.getCurrentHitBox();
+    api.setIdleHitBox("naiwa-moment-garden.png");
+    assert.deepStrictEqual(api.getCurrentHitBox(), work);
+  });
+
+  it("a long Naiwa hover settles once without retracting beneath a stationary pointer", () => {
+    api.cleanup();
+    ctx.theme = themeLoader.loadTheme("naiwa", { strict: true });
+    ctx.miniMode = true;
+    ctx.mouseOverPet = true;
+    let retreats = 0;
+    ctx.miniPeekOut = () => { retreats++; };
+    api = initState(ctx);
+    api.applyState("mini-peek");
+    mock.timers.tick(2500);
+    assert.equal(api.getCurrentState(), "mini-peek");
+    mock.timers.tick(3500);
+    assert.equal(ctx.miniPeeked, true);
+    assert.equal(retreats, 0);
+    assert.deepStrictEqual(ctx.stateChanges, ["mini-peek", "mini-idle"]);
+  });
+
   it("returns an orphaned Codex session to idle without a completion animation or sound", () => {
     api.cleanup();
     const living = new Set([20]);

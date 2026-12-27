@@ -18,6 +18,18 @@ function chunks(buffer) {
   return result;
 }
 
+test("idle keeps its 3.3 s cycle and advances on a steady 60 Hz cadence", () => {
+  const frames = chunks(source).filter(c => c.type === "fcTL");
+  assert.equal(probeApngCycle(source).ms, 3300);
+  assert.equal(frames.length, 198);
+  let time = 0;
+  for (const [i, { raw }] of frames.entries()) {
+    const duration = raw.readUInt16BE(28) * 1000 / raw.readUInt16BE(30);
+    time += duration;
+    assert.ok(Math.abs(time - (i + 1) * 1000 / 60) < 1);
+  }
+});
+
 test("pacing edits only frame delays and their CRC, never artwork pixels", () => {
   const output = retimeApng(source, 4400);
   assert.equal(probeApngCycle(output).ms, 4400);

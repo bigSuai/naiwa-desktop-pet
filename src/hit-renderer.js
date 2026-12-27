@@ -14,6 +14,8 @@ const isMac = !!(window.hitPlatform && window.hitPlatform.isMac);
 // Theme switch: IPC push overrides additionalArguments
 if (window.hitAPI && window.hitAPI.onThemeConfig) {
   window.hitAPI.onThemeConfig((cfg) => {
+    resetClickAccumulator();
+    clearReactionGate();
     tc = cfg || {};
     _reactions = (tc && tc.reactions) || {};
   });
@@ -47,11 +49,18 @@ const DRAG_THRESHOLD = 3;
 // --- Reaction state (tracked here to gate input) ---
 let isReacting = false;
 let isDragReacting = false;
+let reactionTimer = null;
+
+function clearReactionGate() {
+  if (reactionTimer !== null) clearTimeout(reactionTimer);
+  reactionTimer = null;
+  isReacting = false;
+}
 
 // Cancel signal from main (e.g. state change)
 window.hitAPI.onCancelReaction(() => {
-  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; clickCount = 0; firstClickDir = null; }
-  isReacting = false;
+  resetClickAccumulator();
+  clearReactionGate();
   isDragReacting = false;
   dragReactionDirection = null;
 });
@@ -72,6 +81,13 @@ function clearQueuedDragMove() {
 }
 
 // --- Pointer handlers ---
+area.addEventListener("pointerenter", () => {
+  if (!isDragging && !dndEnabled) window.hitAPI.pointerBoundary?.(true);
+});
+area.addEventListener("pointerleave", () => {
+  if (miniMode && !isDragging && !dndEnabled) window.hitAPI.pointerBoundary?.(false);
+});
+
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
     if (miniMode) { didDrag = false; return; }
@@ -94,6 +110,7 @@ document.addEventListener("pointermove", (e) => {
       const totalDy = e.clientY - mouseDownY;
       if (Math.abs(totalDx) > DRAG_THRESHOLD || Math.abs(totalDy) > DRAG_THRESHOLD) {
         didDrag = true;
+        resetClickAccumulator();
         startDragReaction(totalDx < 0 ? "left" : (totalDx > 0 ? "right" : null));
       }
     } else {
@@ -101,12 +118,15 @@ document.addEventListener("pointermove", (e) => {
       if (stepDx !== 0) startDragReaction(stepDx < 0 ? "left" : "right");
     }
     lastDragClientX = e.clientX;
-    queueDragMove();
+    if (didDrag) queueDragMove();
   }
 });
 
-function stopDrag() {
+function stopDrag(flushMove = false) {
   if (!isDragging) return;
+  // The main process discards the anchor on unlock. A quick flick may start
+  // and finish within one frame, before the first queued move can run.
+  if (flushMove === true && didDrag && dragMoveRAF !== null) window.hitAPI.dragMove();
   clearQueuedDragMove();
   isDragging = false;
   window.hitAPI.dragLock(false);
@@ -120,7 +140,7 @@ function stopDrag() {
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
   const wasDrag = didDrag;
-  stopDrag();
+  stopDrag(true);
   if (wasDrag) return;
 
   // macOS Ctrl-click is the system right-click gesture. Let the OS / our
@@ -167,7 +187,8 @@ function resetClickAccumulator() {
 // Fresh-read at reaction timer fire time, NOT closured at click time —
 // state / DND may change inside the 400 ms accumulator window.
 function canPlayReactionNow() {
-  return currentState === "idle" && !dndEnabled && !isReacting;
+  return currentState === "idle" && !miniMode && !dndEnabled
+    && !isReacting && !isDragReacting && !didDrag;
 }
 
 function handleClick(clientX) {
@@ -191,6 +212,8 @@ function handleClick(clientX) {
   const annoyedReact = _getReaction("annoyed");
   const leftReact = _getReaction("clickLeft");
   const rightReact = _getReaction("clickRight");
+  const tapWindow = Number.isFinite(doubleReact?.tapWindowMs)
+    ? Math.min(600, Math.max(180, doubleReact.tapWindowMs)) : CLICK_WINDOW_MS;
 
   if (clickCount >= 4 && doubleReact) {
     clickCount = 0;
@@ -200,19 +223,20 @@ function handleClick(clientX) {
     const file = files[Math.floor(Math.random() * files.length)];
     playReaction(file, doubleReact.duration || 3500);
   } else if (clickCount >= 2) {
+    const taps = clickCount;
     clickTimer = setTimeout(() => {
       clickTimer = null;
       clickCount = 0;
       const dir = firstClickDir;
       firstClickDir = null;
       if (!canPlayReactionNow()) return;
-      if (annoyedReact && Math.random() < 0.5) {
+      if (annoyedReact && (annoyedReact.tapCount === 3 ? taps === 3 : Math.random() < 0.5)) {
         playReaction(annoyedReact.file, annoyedReact.duration || 3500);
       } else if (leftReact && rightReact) {
         const react = dir === "left" ? leftReact : rightReact;
         playReaction(react.file, react.duration || 2500);
       }
-    }, CLICK_WINDOW_MS);
+    }, tapWindow);
   } else {
     clickTimer = setTimeout(() => {
       clickTimer = null;
@@ -224,10 +248,11 @@ function handleClick(clientX) {
 
 function playReaction(svg, duration) {
   if (!svg) return;
+  clearReactionGate();
   isReacting = true;
   window.hitAPI.playClickReaction(svg, duration);
   // Local timer to ungate input after duration
-  setTimeout(() => { isReacting = false; }, duration);
+  reactionTimer = setTimeout(clearReactionGate, duration);
 }
 
 // --- Drag reaction ---
@@ -235,9 +260,7 @@ function startDragReaction(direction) {
   if (dndEnabled) return;
   if (isDragReacting && dragReactionDirection === direction) return;
 
-  if (isReacting) {
-    isReacting = false;
-  }
+  clearReactionGate();
 
   isDragReacting = true;
   dragReactionDirection = direction;

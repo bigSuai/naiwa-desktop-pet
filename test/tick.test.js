@@ -103,6 +103,83 @@ describe("tick sleepSequence mode", () => {
     ctx = null;
   });
 
+  it("sends fine-grained motion while a raster pet follows the pointer, then stops", () => {
+    const theme = themeLoader.loadTheme("naiwa", { strict: true });
+    ctx = makeCtx(theme, statesSeen);
+    const moves = [];
+    ctx.sendToRenderer = (channel, ...args) => { if (channel === "eye-move") moves.push(args); };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(0);
+    cursor = { x: 50, y: 34 };
+    mock.timers.tick(100);
+    cursor.x += 3;
+    mock.timers.tick(40);
+    cursor.x += 4;
+    mock.timers.tick(40);
+    assert.ok(moves.length >= 2);
+    assert.ok(moves.at(-1)[0] > 0 && moves.at(-1)[0] < 0.2);
+    const count = moves.length;
+    for (let i = 0; i < 25; i++) mock.timers.tick(100);
+    assert.equal(moves.length, count);
+  });
+
+  it("does not send unusable SVG pointer messages from the raster-only Naiwa theme", () => {
+    ctx = makeCtx(themeLoader.loadTheme("naiwa", { strict: true }), statesSeen);
+    const messages = [];
+    ctx.getAssetPointerPayload = () => ({ x: 25, y: 60, inside: true });
+    ctx.sendToRenderer = channel => messages.push(channel);
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(0);
+    cursor.x += 140;
+    mock.timers.tick(100);
+    assert.ok(messages.includes("eye-move"));
+    assert.ok(!messages.includes("cloudling-pointer"));
+  });
+
+  it("a cancelled idle look cannot outlive its theme, an interaction or shutdown", () => {
+    for (const cause of ["switch", "interaction", "cleanup"]) {
+      const theme = cloneTheme(_defaultTheme);
+      theme.timings.mouseIdleTimeout = 100;
+      theme.idleAnimations = [{ file: "old.png", duration: 2000 }];
+      ctx = makeCtx(theme, statesSeen);
+      const shown = [];
+      ctx.sendToRenderer = (channel, state, file) => { if (channel === "state-change") shown.push(file); };
+      tickApi = loader.initTick(ctx);
+      tickApi.startMainTick();
+      mock.timers.tick(0);
+      mock.timers.tick(100);
+      if (cause === "switch") {
+        ctx.theme = themeLoader.loadTheme("naiwa", { strict: true });
+        tickApi.refreshTheme();
+      } else if (cause === "interaction") ctx.idlePaused = true;
+      else tickApi.cleanup();
+      mock.timers.tick(300);
+      assert.ok(!shown.includes("old.png"), cause);
+      tickApi.cleanup();
+    }
+  });
+
+  it("restores the hit window and renderer together on movement during an idle look", () => {
+    const theme = cloneTheme(_defaultTheme);
+    theme.timings.mouseIdleTimeout = 100;
+    theme.idleAnimations = [{ file: "look.png", duration: 2000 }];
+    ctx = makeCtx(theme, statesSeen);
+    const visible = [], hit = [], boxes = [];
+    ctx.setIdleHitBox = file => boxes.push(file);
+    ctx.sendToRenderer = (channel, state, file) => { if (channel === "state-change") visible.push(file); };
+    ctx.sendToHitWin = (channel, payload) => { if (channel === "hit-state-sync") hit.push(payload.currentSvg); };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    for (let i = 0; i <= 4; i++) mock.timers.tick(100);
+    cursor.x += 60;
+    mock.timers.tick(100);
+    assert.deepStrictEqual(visible, ["look.png", theme.states.idle[0]]);
+    assert.deepStrictEqual(hit, visible);
+    assert.deepStrictEqual(boxes, visible);
+  });
+
   it("direct mode goes straight to sleeping after mouseSleepTimeout", () => {
     const theme = cloneTheme(_defaultTheme);
     theme.sleepSequence = { mode: "direct" };

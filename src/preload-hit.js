@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("hitAPI", {
   // Theme config push (for hot-switch; additionalArguments won't update on reload)
   onThemeConfig: (cb) => ipcRenderer.on("theme-config", (_, cfg) => cb(cfg)),
   // Sends → main
+  pointerBoundary: (inside) => ipcRenderer.send("pet-interaction:pointer-boundary", !!inside),
   dragLock: (locked) => ipcRenderer.send("drag-lock", locked),
   dragMove: () => ipcRenderer.send("drag-move"),
   dragEnd: () => ipcRenderer.send("drag-end"),

@@ -895,7 +895,8 @@ function createSettingsAnimationOverridesMain(options = {}) {
         slotType: "reaction",
         sectionId: "reactions",
         reactionKey: spec.key,
-        triggerKind: spec.triggerKind,
+        triggerKind: spec.key === "annoyed" && reactionEntry.tapCount === 3
+          ? "tripleReaction" : spec.triggerKind,
         currentFile,
         baseFile: currentFile,
         currentFileUrl: preview.fileUrl,

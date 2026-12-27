@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onEyeMove: (callback) => ipcRenderer.on("eye-move", (_, dx, dy) => callback(dx, dy)),
   onCloudlingPointer: (callback) => ipcRenderer.on("cloudling-pointer", (_, payload) => callback(payload)),
   onWakeFromDoze: (callback) => ipcRenderer.on("wake-from-doze", () => callback()),
+  onPetPointerEnter: (cb) => ipcRenderer.on("pet-pointer-enter", () => cb()),
   onDndChange: (callback) => ipcRenderer.on("dnd-change", (_, enabled) => callback(enabled)),
   onMiniModeChange: (cb) => ipcRenderer.on("mini-mode-change", (_, enabled, edge, options) => cb(enabled, edge, options)),
   onMiniClip: (cb) => ipcRenderer.on("mini-clip", (_, info) => cb(info)),

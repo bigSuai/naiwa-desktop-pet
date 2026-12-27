@@ -107,6 +107,79 @@ describe("mini mode entry timing", () => {
     loader = null;
   });
 
+  it("keeps an edge pointer over small Naiwa peeks on either side without redundant window moves", () => {
+    loader = loadMiniWithElectron({ getAllDisplays: () => [] });
+    for (const edge of ["left", "right"]) {
+      const theme = themeLoader.loadTheme("naiwa", { strict: true });
+      const ctx = makeCtx(theme, []);
+      const mini = loader.initMini(ctx);
+      const start = mini.restoreFromPrefs({ x: 0, y: 80, miniEdge: edge }, { width: 80, height: 80 });
+      ctx.win.setBounds(start);
+      const positions = [start.x];
+      const apply = ctx.win.setBounds;
+      ctx.win.setBounds = b => { positions.push(b.x); apply(b); };
+      mini.miniPeekIn();
+      for (let i = 0; i < 17; i++) mock.timers.tick(16);
+      const shown = ctx.getBoundsSnapshot();
+      const advance = edge === "left" ? shown.x - start.x : start.x - shown.x;
+      assert.ok(advance > 8 && advance <= 16, `small pet offset: ${advance}`);
+      assert.ok(positions.every((x, i) => !i || x !== positions[i - 1]));
+      mini.miniPeekOut();
+      for (let i = 0; i < 17; i++) mock.timers.tick(16);
+      assert.deepStrictEqual(ctx.getBoundsSnapshot(), start);
+      mini.cleanup();
+    }
+  });
+
+  it("does not allow an unfinished peek to undo a resize", () => {
+    loader = loadMiniWithElectron({ getAllDisplays: () => [] });
+    const ctx = makeCtx(themeLoader.loadTheme("naiwa", { strict: true }), []);
+    const mini = loader.initMini(ctx);
+    ctx.win.setBounds(mini.restoreFromPrefs({ x: 600, y: 80 }, { width: 80, height: 80 }));
+    mini.miniPeekIn();
+    mock.timers.tick(48);
+    mini.handleResize("m");
+    const resized = ctx.getBoundsSnapshot();
+    mock.timers.tick(350);
+    assert.deepStrictEqual(ctx.getBoundsSnapshot(), resized);
+    assert.strictEqual(mini.getIsAnimating(), false);
+    mini.cleanup();
+  });
+
+  it("applies only the most recent size after the mini handoff, including exit", () => {
+    loader = loadMiniWithElectron({ getAllDisplays: () => [] });
+    const ctx = makeCtx(cloneTheme(_defaultTheme), [], 600);
+    ctx.SIZES.s = { width: 80, height: 80 };
+    ctx.SIZES.l = { width: 200, height: 200 };
+    ctx.applyPetWindowBounds = b => ctx.win.setBounds(b);
+    const mini = loader.initMini(ctx);
+    mini.enterMiniMode({ x: 0, y: 0, width: 800, height: 600 }, false, "right");
+    mini.handleResize("l");
+    mini.handleResize("s");
+    assert.equal(ctx.getBoundsSnapshot().width, 120);
+    for (let i = 0; i < 80; i++) mock.timers.tick(16);
+    assert.equal(ctx.getBoundsSnapshot().width, 80);
+    assert.equal(ctx.getBoundsSnapshot().x, 800 - Math.round(80 * (1 - mini.MINI_OFFSET_RATIO)));
+    mini.exitMiniMode();
+    mini.handleResize("l");
+    for (let i = 0; i < 30; i++) mock.timers.tick(16);
+    assert.equal(mini.getMiniMode(), false);
+    assert.equal(ctx.getBoundsSnapshot().width, 200);
+    mini.cleanup();
+  });
+
+  it("recomputes the snap from the latest work area after a display change during entry", () => {
+    loader = loadMiniWithElectron({ getAllDisplays: () => [] });
+    const ctx = makeCtx(cloneTheme(_defaultTheme), [], 600);
+    const mini = loader.initMini(ctx);
+    mini.enterMiniMode({ x: 0, y: 0, width: 800, height: 600 }, false, "right");
+    ctx.getNearestWorkArea = () => ({ x: 0, y: 0, width: 640, height: 480 });
+    mini.handleDisplayChange();
+    for (let i = 0; i < 80; i++) mock.timers.tick(16);
+    assert.equal(ctx.getBoundsSnapshot().x, 640 - Math.round(120 * (1 - mini.MINI_OFFSET_RATIO)));
+    mini.cleanup();
+  });
+
   it("drag-snap entry slides to mini position first, then plays mini-enter", () => {
     loader = loadMiniWithElectron({
       getAllDisplays() {

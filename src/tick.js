@@ -12,6 +12,10 @@ let isMouseIdle = false;       // showing idle-look
 let hasTriggeredYawn = false;  // 60s threshold already fired
 let idleLookPlayed = false;    // idle-look already played once since last movement
 let idleLookReturnTimer = null;
+let idleLookStartTimer = null;
+let idleEyeTimer = null;
+let lastIdleLook = null;
+let followUntil = 0;
 let yawnDelayTimer = null;     // tracked setTimeout for yawn/idle-look transitions
 let idleWasActive = false;
 let lastEyeDx = 0, lastEyeDy = 0;
@@ -41,7 +45,30 @@ let SVG_IDLE_FOLLOW = null;
 let IDLE_ANIMS = [];
 let SLEEP_MODE = "full";
 
+function clearIdleLookTimers() {
+  if (idleLookStartTimer !== null) clearTimeout(idleLookStartTimer);
+  if (idleLookReturnTimer !== null) clearTimeout(idleLookReturnTimer);
+  if (idleEyeTimer !== null) clearTimeout(idleEyeTimer);
+  idleLookStartTimer = idleLookReturnTimer = idleEyeTimer = null;
+}
+
+function showIdleFile(file) {
+  ctx.sendToRenderer("state-change", "idle", file);
+  ctx.setIdleHitBox?.(file);
+  ctx.sendToHitWin("hit-state-sync", { currentSvg: file });
+}
+
+function stillIdle() {
+  return mainTickActive && isMouseIdle && ctx.currentState === "idle" && !ctx.idlePaused;
+}
+
 function refreshTheme() {
+  clearIdleLookTimers();
+  if (yawnDelayTimer !== null) clearTimeout(yawnDelayTimer);
+  yawnDelayTimer = null;
+  lastIdleLook = null;
+  isMouseIdle = idleWasActive = false;
+  followUntil = 0;
   theme = ctx.theme;
   MOUSE_IDLE_TIMEOUT = theme.timings.mouseIdleTimeout;
   MOUSE_SLEEP_TIMEOUT = theme.timings.mouseSleepTimeout;
@@ -68,6 +95,7 @@ function getBaseTickDelay(idleNow, miniIdleNow) {
   if (ctx.dragLocked || ctx.menuOpen || ctx.miniTransitioning) return FAST_TICK_MS;
   if (ctx.lowPowerIdlePaused && idleNow) return LOW_POWER_IDLE_TICK_MS;
   if (ctx.lowPowerIdlePaused && miniIdleNow) return LOW_POWER_MINI_IDLE_TICK_MS;
+  if ((idleNow || miniIdleNow) && Date.now() < followUntil) return Math.min(32, FAST_TICK_MS);
   if (ctx.miniMode || miniIdleNow) return FAST_TICK_MS;
   if (idleNow) {
     if (Date.now() - mouseStillSince <= RECENT_MOUSE_MS) return BOOST_TICK_MS;
@@ -105,6 +133,8 @@ function scheduleSoon(maxDelay = BOOST_TICK_MS) {
 }
 
 function getPointerBridgeKey() {
+  if (theme.rasterMotion?.enabled && !theme.eyeTracking?.enabled
+      && !theme.trustedRuntime?.scriptedSvgFiles?.length) return null;
   const state = ctx.currentState;
   if (!POINTER_BRIDGE_STATES.has(state)) return null;
   return `${state}|${ctx.currentSvg || ""}`;
@@ -169,12 +199,13 @@ function runMainTickOnce() {
       mouseStillSince = Date.now();
       lastEyeDx = 0;
       lastEyeDy = 0;
-      if (idleLookReturnTimer) { clearTimeout(idleLookReturnTimer); idleLookReturnTimer = null; }
+      clearIdleLookTimers();
       if (yawnDelayTimer) { clearTimeout(yawnDelayTimer); yawnDelayTimer = null; }
     }
 
     if (!idleNow && idleWasActive) {
-      if (idleLookReturnTimer) { clearTimeout(idleLookReturnTimer); idleLookReturnTimer = null; }
+      clearIdleLookTimers();
+      isMouseIdle = false;
       if (yawnDelayTimer) { clearTimeout(yawnDelayTimer); yawnDelayTimer = null; }
     }
     idleWasActive = idleNow;
@@ -242,11 +273,12 @@ function runMainTickOnce() {
         mouseStillSince = Date.now();
         hasTriggeredYawn = false;
         idleLookPlayed = false;
-        if (idleLookReturnTimer) { clearTimeout(idleLookReturnTimer); idleLookReturnTimer = null; }
+        clearIdleLookTimers();
         if (yawnDelayTimer) { clearTimeout(yawnDelayTimer); yawnDelayTimer = null; }
         if (isMouseIdle) {
           isMouseIdle = false;
-          ctx.sendToRenderer("state-change", "idle", SVG_IDLE_FOLLOW);
+          showIdleFile(SVG_IDLE_FOLLOW);
+          ctx.forceEyeResend = true;
         }
       }
 
@@ -277,21 +309,26 @@ function runMainTickOnce() {
       if (IDLE_ANIMS.length > 0 && !isMouseIdle && !hasTriggeredYawn && !idleLookPlayed && elapsed >= MOUSE_IDLE_TIMEOUT) {
         isMouseIdle = true;
         idleLookPlayed = true;
-        const pick = IDLE_ANIMS[Math.floor(Math.random() * IDLE_ANIMS.length)];
+        const alternatives = IDLE_ANIMS.filter(a => a.svg !== lastIdleLook);
+        const pool = alternatives.length ? alternatives : IDLE_ANIMS;
+        const pick = pool[Math.floor(Math.random() * pool.length)];
         if (!shouldSuppressPassiveIpc()) ctx.sendToRenderer("eye-move", 0, 0);
-        setTimeout(() => {
-          if (isMouseIdle && ctx.currentState === "idle") {
-            ctx.sendToRenderer("state-change", "idle", pick.svg);
-            ctx.sendToHitWin("hit-state-sync", { currentSvg: pick.svg });
+        idleLookStartTimer = setTimeout(() => {
+          idleLookStartTimer = null;
+          if (stillIdle()) {
+            lastIdleLook = pick.svg;
+            showIdleFile(pick.svg);
           }
         }, 250);
         idleLookReturnTimer = setTimeout(() => {
           idleLookReturnTimer = null;
-          if (isMouseIdle && ctx.currentState === "idle") {
+          if (stillIdle()) {
             isMouseIdle = false;
-            ctx.sendToRenderer("state-change", "idle", SVG_IDLE_FOLLOW);
-            ctx.sendToHitWin("hit-state-sync", { currentSvg: SVG_IDLE_FOLLOW });
-            setTimeout(() => { ctx.forceEyeResend = true; }, 200);
+            showIdleFile(SVG_IDLE_FOLLOW);
+            idleEyeTimer = setTimeout(() => {
+              idleEyeTimer = null;
+              if (ctx.currentState === "idle" && !ctx.idlePaused) ctx.forceEyeResend = true;
+            }, 200);
           }
         }, 250 + pick.duration);
         return nextDelay();
@@ -336,8 +373,14 @@ function runMainTickOnce() {
       eyeDy = (relY / dist) * MAX_OFFSET * scale;
     }
 
-    eyeDx = Math.round(eyeDx * 2) / 2;
-    eyeDy = Math.round(eyeDy * 2) / 2;
+    // Half-unit snapping is visible on a raster theme with only 3 units of
+    // travel. Sample a little faster during motion only, then back off.
+    const followRaster = theme.rasterMotion?.enabled === true
+      && Array.isArray(theme.rasterMotion.states) && theme.rasterMotion.states.includes(ctx.currentState);
+    if (moved && followRaster) followUntil = Date.now() + 180;
+    const precision = followRaster ? 100 : 2;
+    eyeDx = Math.round(eyeDx * precision) / precision;
+    eyeDy = Math.round(eyeDy * precision) / precision;
     const yClamp = MAX_OFFSET * 0.5;
     const xClamp = MAX_OFFSET * 0.85;
     eyeDx = Math.max(-xClamp, Math.min(xClamp, eyeDx));
@@ -360,7 +403,8 @@ function cleanup() {
   mainTickActive = false;
   if (mainTickTimer) { clearTimeout(mainTickTimer); mainTickTimer = null; }
   nextMainTickAt = 0;
-  if (idleLookReturnTimer) { clearTimeout(idleLookReturnTimer); idleLookReturnTimer = null; }
+  clearIdleLookTimers();
+  followUntil = 0;
   if (yawnDelayTimer) { clearTimeout(yawnDelayTimer); yawnDelayTimer = null; }
   lastCursorX = null;
   lastCursorY = null;

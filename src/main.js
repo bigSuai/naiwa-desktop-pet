@@ -1261,6 +1261,7 @@ const _tickCtx = {
   set forceEyeResend(v) { setForceEyeResend(v); },
   get forceEyeResendBoostUntil() { return forceEyeResendBoostUntil; },
   get startupRecoveryActive() { return _state.getStartupRecoveryActive(); },
+  setIdleHitBox: (file) => _state.setIdleHitBox(file),
   sendToRenderer,
   sendToHitWin,
   setState,
@@ -2801,7 +2802,11 @@ function createWindow() {
     ipcMain,
     showContextMenu: (event) => showPetContextMenu(event),
     moveWindowForDrag: () => moveWindowForDrag(),
-    setIdlePaused: (value) => { idlePaused = !!value; },
+    setIdlePaused: (value) => {
+      idlePaused = !!value;
+      if (idlePaused) _state.setIdleHitBox(_state.getCurrentSvg());
+    },
+    requestFastTick,
     setLowPowerIdlePaused,
     isMiniTransitioning: () => _mini.getMiniTransitioning(),
     getCurrentState: () => _state.getCurrentState(),

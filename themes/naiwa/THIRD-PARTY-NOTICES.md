@@ -7,3 +7,5 @@ The upstream ASSET-NOTICE.md explicitly distributes its derived PNG frames under
 Meme research: https://github.com/AkihaZhang/naiwa-meme-pack . No separately restricted meme artwork is bundled.
 
 Adaptations: optical-flow interpolation, transparent APNG encoding, drawn task props and reactions. No generated laugh audio is enabled.
+
+Naiwa 1.4 adds four transparent stills (tea, garden, inspect, heart) created with GPT Image 2.6 Sunburst from the project's approved Naiwa reference. The existing idle loop was temporally resampled with its original frames retained. Upstream attribution applies to the upstream materials specified above.

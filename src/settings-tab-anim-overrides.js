@@ -827,6 +827,7 @@
       case "clickLeftReaction": return t("animReactionClickLeft");
       case "clickRightReaction": return t("animReactionClickRight");
       case "annoyedReaction": return t("animReactionAnnoyed");
+      case "tripleReaction": return t("animReactionTriple");
       case "doubleReaction": return t("animReactionDouble");
       default: return card.triggerKind || card.stateKey || card.id;
     }

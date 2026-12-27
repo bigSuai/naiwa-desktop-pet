@@ -38,6 +38,23 @@ class FakeBrowserWindow {
   }
 }
 
+test("the third tap gets its own trigger label only for themes using a dedicated triple tap", () => {
+  for (const [tapCount, expected] of [[3, "tripleReaction"], [undefined, "annoyedReaction"]]) {
+    const harness = createRuntimeHarness({
+      activeThemeFactory: root => makeTheme(root, {
+        reactions: { annoyed: { tapCount, file: "idle.svg", duration: 1800 } },
+      }),
+    });
+    try {
+      const data = harness.runtime.buildAnimationOverrideData();
+      const card = data.cards.find(c => c.id === "reaction:annoyed");
+      assert.strictEqual(card.triggerKind, expected);
+    } finally {
+      harness.cleanup();
+    }
+  }
+});
+
 function makeTheme(root, overrides = {}) {
   return {
     _id: "cloudling",

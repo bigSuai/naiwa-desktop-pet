@@ -26,6 +26,8 @@ let lastMiniWorkArea = null;  // workArea of the display the mini pet is on
 let miniTransitionTimer = null;
 let peekAnimTimer = null;
 let isAnimating = false;
+let deferredSize = null;
+let deferredDisplayChange = false;
 
 function syncSessionHudVisibility() {
   if (typeof ctx.syncSessionHudVisibility === "function") ctx.syncSessionHudVisibility();
@@ -43,6 +45,27 @@ function themeSupportsMini() {
   return !!(ctx.theme && ctx.theme.miniMode && ctx.theme.miniMode.supported !== false);
 }
 
+function peekOffset() {
+  const ratio = ctx.theme?.miniMode?.peekOffsetRatio;
+  if (!miniSnap || !Number.isFinite(ratio) || ratio <= 0) return PEEK_OFFSET;
+  return Math.max(1, Math.round(miniSnap.width * Math.min(0.4, ratio)));
+}
+
+function stopWindowMotion() {
+  if (peekAnimTimer !== null) clearTimeout(peekAnimTimer);
+  peekAnimTimer = null;
+  isAnimating = false;
+}
+
+// Account for the time spent in native setBounds and hit-window updates.
+// Skip missed refreshes instead of trying to play them back in a burst.
+function nextFrameDelay(start, duration) {
+  const elapsed = Math.max(0, Date.now() - start);
+  const period = 1000 / 60;
+  const deadline = Math.min(duration, (Math.floor(elapsed / period) + 1) * period);
+  return Math.max(1, Math.ceil(deadline - elapsed));
+}
+
 // ── Window animation ──
 // Mini animations run on **real** Electron bounds (not virtual). enterMiniMode
 // calls ctx.setViewportOffsetY(0) before starting animation, so real === virtual
@@ -50,7 +73,7 @@ function themeSupportsMini() {
 // per-frame materialize → IPC → renderer CSS re-apply round-trip that was
 // stalling the main thread during mini entry.
 function animateWindowX(targetX, durationMs, onDone) {
-  if (peekAnimTimer) { clearTimeout(peekAnimTimer); peekAnimTimer = null; }
+  stopWindowMotion();
   const bounds = ctx.win.getBounds();
   const startX = bounds.x;
   if (startX === targetX) {
@@ -63,6 +86,7 @@ function animateWindowX(targetX, durationMs, onDone) {
   const snapY = miniSnap ? miniSnap.y : bounds.y;
   const snapW = miniSnap ? miniSnap.width : bounds.width;
   const snapH = miniSnap ? miniSnap.height : bounds.height;
+  let lastX = bounds.y === snapY && bounds.width === snapW && bounds.height === snapH ? startX : null;
   let frameCount = 0;
   const step = () => {
     if (!ctx.win || ctx.win.isDestroyed()) {
@@ -71,7 +95,7 @@ function animateWindowX(targetX, durationMs, onDone) {
       if (onDone) onDone();
       return;
     }
-    const t = Math.min(1, (Date.now() - startTime) / durationMs);
+    const t = durationMs > 0 ? Math.min(1, Math.max(0, (Date.now() - startTime) / durationMs)) : 1;
     const eased = t * (2 - t);
     const x = Math.round(startX + (targetX - startX) * eased);
     if (!Number.isFinite(x) || !Number.isFinite(snapY)) {
@@ -80,21 +104,23 @@ function animateWindowX(targetX, durationMs, onDone) {
       if (onDone) onDone();
       return;
     }
-    try {
-      ctx.win.setBounds({ x, y: snapY, width: snapW, height: snapH });
-    } catch {
-      peekAnimTimer = null;
-      isAnimating = false;
-      if (onDone) onDone();
-      return;
+    if (x !== lastX) {
+      try {
+        ctx.win.setBounds({ x, y: snapY, width: snapW, height: snapH });
+      } catch {
+        stopWindowMotion();
+        if (onDone) onDone();
+        return;
+      }
+      lastX = x;
+      ctx.syncHitWin();
+      repositionSessionHud();
+      syncContainedClip();
     }
-    ctx.syncHitWin();
-    repositionSessionHud();
-    syncContainedClip();
     // Throttle bubble reposition to every 3rd frame (~20fps) — visually identical, less overhead
     if (ctx.bubbleFollowPet && ctx.pendingPermissions.length && (++frameCount % 3 === 0 || t >= 1)) ctx.repositionBubbles();
     if (t < 1) {
-      peekAnimTimer = setTimeout(step, 16);
+      peekAnimTimer = setTimeout(step, nextFrameDelay(startTime, durationMs));
     } else {
       peekAnimTimer = null;
       isAnimating = false;
@@ -105,7 +131,7 @@ function animateWindowX(targetX, durationMs, onDone) {
 }
 
 function animateWindowParabola(targetX, targetY, durationMs, onDone) {
-  if (peekAnimTimer) { clearTimeout(peekAnimTimer); peekAnimTimer = null; }
+  stopWindowMotion();
   const bounds = ctx.win.getBounds();
   const startX = bounds.x, startY = bounds.y;
   if (startX === targetX && startY === targetY) {
@@ -123,7 +149,7 @@ function animateWindowParabola(targetX, targetY, durationMs, onDone) {
       if (onDone) onDone();
       return;
     }
-    const t = Math.min(1, (Date.now() - startTime) / durationMs);
+    const t = durationMs > 0 ? Math.min(1, Math.max(0, (Date.now() - startTime) / durationMs)) : 1;
     const eased = t * (2 - t);
     const x = Math.round(startX + (targetX - startX) * eased);
     const arc = -4 * JUMP_PEAK_HEIGHT * t * (t - 1);
@@ -148,7 +174,7 @@ function animateWindowParabola(targetX, targetY, durationMs, onDone) {
     // Throttle bubble reposition to every 3rd frame (~20fps) — visually identical, less overhead
     if (ctx.bubbleFollowPet && ctx.pendingPermissions.length && (++frameCount % 3 === 0 || t >= 1)) ctx.repositionBubbles();
     if (t < 1) {
-      peekAnimTimer = setTimeout(step, 16);
+      peekAnimTimer = setTimeout(step, nextFrameDelay(startTime, durationMs));
     } else {
       peekAnimTimer = null;
       isAnimating = false;
@@ -217,7 +243,7 @@ function calcMiniX(wa, size) {
 }
 
 function miniPeekIn() {
-  const offset = miniEdge === "left" ? PEEK_OFFSET : -PEEK_OFFSET;
+  const offset = miniEdge === "left" ? peekOffset() : -peekOffset();
   animateWindowX(currentMiniX + offset, 200);
 }
 
@@ -250,6 +276,7 @@ function finishMiniEntry(delayMs) {
   miniTransitionTimer = setTimeout(() => {
     miniTransitionTimer = null;
     miniTransitioning = false;
+    applyDeferredLayout();
     ctx.applyState(getMiniRestState());
   }, settleMs);
 }
@@ -257,8 +284,7 @@ function finishMiniEntry(delayMs) {
 function cancelMiniTransition() {
   miniTransitioning = false;
   if (miniTransitionTimer) { clearTimeout(miniTransitionTimer); miniTransitionTimer = null; }
-  if (peekAnimTimer) { clearTimeout(peekAnimTimer); peekAnimTimer = null; }
-  isAnimating = false;
+  stopWindowMotion();
 }
 
 function _getSize() {
@@ -428,6 +454,7 @@ function exitMiniMode() {
     ctx.sendToRenderer("mini-clip", null);
     ctx.sendToRenderer("mini-mode-change", false);
     ctx.sendToHitWin("hit-state-sync", { miniMode: false });
+    applyDeferredLayout();
     ctx.buildContextMenu();
     ctx.buildTrayMenu();
     syncSessionHudVisibility();
@@ -508,9 +535,32 @@ function getContainedSeam() {
   return { boundary: containedBoundary, edge: miniEdge };
 }
 
+// Never compete with a slide or jump for native window bounds. A size
+// slider can send several updates; replay only its final value on landing.
+function applyDeferredLayout() {
+  const key = deferredSize, displayChanged = deferredDisplayChange;
+  deferredSize = null;
+  deferredDisplayChange = false;
+  if ((key === null && !displayChanged) || !ctx.win || ctx.win.isDestroyed()) return;
+  if (miniMode) {
+    if (displayChanged) handleDisplayChange();
+    if (key !== null) handleResize(key);
+  } else {
+    const bounds = ctx.getPetWindowBounds();
+    const size = key === null ? _getSize()
+      : (ctx.getPixelSizeFor?.(key) || ctx.SIZES[key] || _getSize());
+    const pos = ctx.clampToScreenVisual(bounds.x, bounds.y, size.width, size.height);
+    ctx.applyPetWindowBounds({ x: pos.x, y: pos.y, width: size.width, height: size.height });
+  }
+  ctx.syncHitWin();
+  ctx.repositionBubbles?.();
+}
+
 function handleDisplayChange() {
   if (!ctx.win || ctx.win.isDestroyed()) return;
+  if (miniTransitioning) { deferredDisplayChange = true; return; }
   if (!miniMode) return;
+  stopWindowMotion();
   const size = _getSize();
   // mini 期间 offset 恒为 0,real === virtual,直接读 real
   const bounds = ctx.win.getBounds();
@@ -528,7 +578,9 @@ function handleDisplayChange() {
 }
 
 function handleResize(sizeKey) {
+  if (miniTransitioning) { deferredSize = sizeKey; return true; }
   if (!miniMode) return false;
+  stopWindowMotion();
   const { y: curY } = ctx.win.getBounds();
   const wa = lastMiniWorkArea || ctx.getNearestWorkArea(currentMiniX, curY);
   const size = (typeof ctx.getPixelSizeFor === "function")
@@ -579,8 +631,10 @@ function getCurrentMiniX() { return currentMiniX; }
 function getMiniSnap() { return miniSnap; }
 
 function cleanup() {
+  deferredSize = null;
+  deferredDisplayChange = false;
   if (miniTransitionTimer) { clearTimeout(miniTransitionTimer); miniTransitionTimer = null; }
-  if (peekAnimTimer) { clearTimeout(peekAnimTimer); peekAnimTimer = null; }
+  stopWindowMotion();
 }
 
 return {
@@ -593,7 +647,7 @@ return {
   getMiniMode, getMiniEdge, getMiniTransitioning, getMiniSleepPeeked, setMiniSleepPeeked, getMiniPeeked, setMiniPeeked,
   getIsAnimating, getPreMiniX, getPreMiniY, getCurrentMiniX, getMiniSnap,
   get MINI_OFFSET_RATIO() { return MINI_OFFSET_RATIO; },
-  PEEK_OFFSET,
+  get PEEK_OFFSET() { return peekOffset(); },
   cleanup,
 };
 
