@@ -95,34 +95,97 @@ function normalizeHwndString(value) {
   }
 }
 
+// Toolhelp provides the same PID, parent and executable fields without a slow WMI enumeration. Public Win32 API only.
 const WINDOWS_PROCESS_SNAPSHOT_SCRIPT = `
 $typeDef = @"
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 public class ClawdWin32 {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int maxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct ProcessEntry {
+    public uint size, usage, pid;
+    public UIntPtr heap;
+    public uint module, threads, parent;
+    public int priority;
+    public uint flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string name;
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+  [DllImport("kernel32.dll")] static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
+  [DllImport("kernel32.dll")] static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static Dictionary<int,ProcessEntry> Snapshot() {
+    Dictionary<int,ProcessEntry> index = new Dictionary<int,ProcessEntry>();
+    IntPtr handle = CreateToolhelp32Snapshot(2, 0);
+    if (handle == new IntPtr(-1)) return index;
+    try {
+      ProcessEntry row = new ProcessEntry();
+      row.size = (uint)Marshal.SizeOf(row);
+      if (Process32FirstW(handle, ref row)) {
+        do { index[(int)row.pid] = row; } while (Process32NextW(handle, ref row));
+      }
+    } finally { CloseHandle(handle); }
+    return index;
+  }
 }
 "@
-Add-Type -TypeDefinition $typeDef
-$fg = [ClawdWin32]::GetForegroundWindow()
-if ($fg -ne [IntPtr]::Zero) {
-  $root = [ClawdWin32]::GetAncestor($fg, 2)
-  if ($root -ne [IntPtr]::Zero) { $fg = $root }
-}
+$index = $null
+$fg = [IntPtr]::Zero
 $fgPid = 0
 $fgClass = ""
-if ($fg -ne [IntPtr]::Zero) {
-  [void][ClawdWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-  $sb = New-Object System.Text.StringBuilder 256
-  [void][ClawdWin32]::GetClassName($fg, $sb, $sb.Capacity)
-  $fgClass = $sb.ToString()
+try {
+  Add-Type -TypeDefinition $typeDef -ErrorAction Stop
+  $index = [ClawdWin32]::Snapshot()
+  $fg = [ClawdWin32]::GetForegroundWindow()
+  if ($fg -ne [IntPtr]::Zero) {
+    $root = [ClawdWin32]::GetAncestor($fg, 2)
+    if ($root -ne [IntPtr]::Zero) { $fg = $root }
+  }
+  if ($fg -ne [IntPtr]::Zero) {
+    [void][ClawdWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    $sb = New-Object System.Text.StringBuilder 256
+    [void][ClawdWin32]::GetClassName($fg, $sb, $sb.Capacity)
+    $fgClass = $sb.ToString()
+  }
+} catch {}
+if (!$index -or !$index.Count) {
+  $index = @{}
+  foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)) {
+    $index[[int]$p.ProcessId] = @{ name = $p.Name; parent = $p.ParentProcessId }
+  }
 }
-$processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine)
+$agentNames = @()
+if ($env:CLAWD_SNAPSHOT_AGENTS) { $agentNames = $env:CLAWD_SNAPSHOT_AGENTS -split ";" }
+$currentId = [int]$env:CLAWD_SNAPSHOT_START
+$seen = @{}
+$processes = @(
+  for ($n = 0; $n -lt [int]$env:CLAWD_SNAPSHOT_DEPTH -and $currentId -gt 0; $n++) {
+    if (!$index.ContainsKey($currentId) -or $seen.ContainsKey($currentId)) { break }
+    $seen[$currentId] = $true
+    $entry = $index[$currentId]
+    $line = $null
+    if ($agentNames -contains $entry.name) {
+      try {
+        $proc = [wmi]('Win32_Process.Handle="' + $currentId + '"')
+        if ($proc.Name -eq $entry.name -and $proc.ParentProcessId -eq $entry.parent) { $line = $proc.CommandLine }
+      } catch {}
+    }
+    [pscustomobject]@{ ProcessId = $currentId; ParentProcessId = $entry.parent; Name = $entry.name; CommandLine = $line }
+    $currentId = [int]$entry.parent
+  }
+  if ($fgPid -and $fgClass -eq "CASCADIA_HOSTING_WINDOW_CLASS" -and !$seen.ContainsKey([int]$fgPid) -and $index.ContainsKey([int]$fgPid)) {
+    $foreground = $index[[int]$fgPid]
+    [pscustomobject]@{ ProcessId = $fgPid; ParentProcessId = $foreground.parent; Name = $foreground.name; CommandLine = $null }
+  }
+)
 [pscustomobject]@{
   processes = $processes
   foreground = [pscustomobject]@{
@@ -133,17 +196,32 @@ $processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentPr
 } | ConvertTo-Json -Compress -Depth 4
 `;
 
-// One PS spawn per resolve, not per ancestor — PowerShell cold-start (~270 ms)
-// would dominate the walk otherwise. Returns an empty process map on failure.
-function getWindowsProcessSnapshot(execFileSync) {
+// One PowerShell process per lookup. Return an empty process map on failure.
+// Query the OS once for process names and parents. Only a matching agent
+// or a candidate Node interpreter in the caller's ancestry needs a command
+// line. Never serialize the whole machine's command lines through stdout.
+function getWindowsProcessSnapshot(execFileSync, startPid, maxDepth, agentNameSet, checkNode) {
+  const candidates = new Set(agentNameSet || []);
+  if (checkNode) {
+    candidates.add("node.exe");
+    candidates.add("node");
+  }
   try {
     const out = execFileSync(
       "powershell.exe",
       [
-        "-NoProfile", "-NonInteractive", "-Command",
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
         WINDOWS_PROCESS_SNAPSHOT_SCRIPT,
       ],
-      { encoding: "utf8", timeout: 3000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
+      {
+        encoding: "utf8", timeout: 3000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+        env: {
+          ...process.env,
+          CLAWD_SNAPSHOT_START: String(startPid),
+          CLAWD_SNAPSHOT_DEPTH: String(maxDepth),
+          CLAWD_SNAPSHOT_AGENTS: [...candidates].join(";"),
+        },
+      }
     );
     const trimmed = (out || "").trim();
     if (!trimmed) return { processes: new Map(), foregroundWtHwnd: null };
@@ -203,7 +281,9 @@ function createPidResolver(options) {
     if (_cached) return _cached;
 
     const { execFileSync } = require("child_process");
-    const winSnapshotResult = isWin ? getWindowsProcessSnapshot(execFileSync) : null;
+    const winSnapshotResult = isWin
+      ? getWindowsProcessSnapshot(execFileSync, startPid, maxDepth, agentNameSet, !!agentCmdlineCheck)
+      : null;
     const winSnapshot = winSnapshotResult ? winSnapshotResult.processes : null;
     const foregroundWtHwnd = winSnapshotResult ? winSnapshotResult.foregroundWtHwnd : null;
 

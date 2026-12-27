@@ -166,7 +166,7 @@ describe("buildElectronLaunchConfig()", () => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// createPidResolver() — Windows PowerShell / Get-CimInstance path (win32 only)
+// createPidResolver() — Windows process snapshot (win32 only)
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("createPidResolver() — Windows PowerShell path", { skip: process.platform !== "win32" }, () => {
@@ -177,6 +177,32 @@ describe("createPidResolver() — Windows PowerShell path", { skip: process.plat
     childProcess.execFileSync = mockFn;
     try { cb(); } finally { childProcess.execFileSync = orig; }
   }
+
+  it("returns only the requested chain and foreground identifier without unrelated command lines", () => {
+    const run = childProcess.execFileSync;
+    let records = [];
+    withMockedExec((file, args, opts) => {
+      const json = run(file, args, opts);
+      records = JSON.parse(json).processes;
+      return json;
+    }, () => {
+      const resolve = createPidResolver({ platformConfig: getPlatformConfig(), startPid: process.pid, maxDepth: 1 });
+      const info = resolve();
+      assert.deepStrictEqual(info.pidChain, [process.pid]);
+      assert.ok(records.length <= 2, "only requested process and optional terminal");
+      assert.ok(records.every(p => !p.CommandLine), "a PID-only lookup must not include command lines");
+    });
+  });
+
+  it("retains command line and process identity when the local agent requests them", () => {
+    const resolve = createPidResolver({
+      platformConfig: getPlatformConfig(), startPid: process.pid, maxDepth: 1,
+      agentNames: { win: new Set(["node.exe"]) },
+    });
+    const info = resolve();
+    assert.equal(info.agentPid, process.pid);
+    assert.ok(info.agentCommandLine.toLowerCase().includes("shared-process.test.js"));
+  });
 
   // Builds the JSON the snapshot helper expects: one ConvertTo-Json array of
   // process records. Each record: { pid, name, ppid, cmd? }
